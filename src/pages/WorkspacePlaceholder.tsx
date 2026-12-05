@@ -1,5 +1,5 @@
 import { ArrowLeft, History, Loader2, Share2, Trash2, Wifi, WifiOff } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import * as Y from 'yjs';
 import {
@@ -9,7 +9,8 @@ import {
 } from '../collaboration';
 import { DesignStudio } from '../components/studio/DesignStudio';
 import { PresentationStudio } from '../components/studio/PresentationStudio';
-import { ConflictReviewModal } from '../components/workspace/ConflictReviewModal';
+import { ConflictResolutionModal } from '../components/modals/ConflictResolutionModal';
+import { ToastContainer } from '../components/ui/Toast';
 import { InteractiveCanvas } from '../components/workspace/InteractiveCanvas';
 import { PerformanceDiagnosticPanel } from '../components/workspace/PerformanceDiagnosticPanel';
 import { WorkspaceLeftToolbar } from '../components/workspace/WorkspaceLeftToolbar';
@@ -32,19 +33,15 @@ function IntegratedDesignWorkspace({
   project,
   projectName,
   template,
+  collab,
 }: {
   project: Project;
   projectName: string;
   template: ProjectTemplate;
+  collab: ReturnType<typeof useCollaboration>;
 }) {
   const { user } = useAuth();
   const activeUser = user ?? MOCK_CURRENT_USER;
-  const collab = useCollaboration({
-    projectId: project.id,
-    userId: activeUser.id,
-    username: activeUser.name,
-    autoConnect: true,
-  });
 
   const [studioData, setStudioData] = useState(() =>
     loadStudioDocument(project),
@@ -55,23 +52,18 @@ function IntegratedDesignWorkspace({
   const [zoom, setZoom] = useState(1);
   const [showCursors, setShowCursors] = useState(true);
   const [fitTrigger, setFitTrigger] = useState(0);
-  const [shareToast, setShareToast] = useState<string | null>(null);
   const browserOnline = useOnlineStatus();
   const [simulatedOffline, setSimulatedOffline] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const isOnline = browserOnline && !simulatedOffline;
 
-  const showToast = useCallback((msg: string) => {
-    setShareToast(msg);
-    window.setTimeout(() => setShareToast(null), 3500);
-  }, []);
-
   const offlineSync = useOfflineSync({
     projectId: project.id,
     userId: activeUser.id,
-    isOnline,
+    browserOnline,
+    simulatedOffline,
+    setSimulatedOffline,
     collab,
-    onToast: showToast,
   });
 
   // Sync DesignElements and Slides in real time through Y.Doc
@@ -160,11 +152,16 @@ function IntegratedDesignWorkspace({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setSimulatedOffline((v) => !v)}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+            onClick={offlineSync.toggleOnline}
+            title={
               isOnline
-                ? 'border-[#262A38] bg-[#151822] text-[#9CA3B8] hover:text-white'
-                : 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                ? 'Online — click to go offline and edit locally'
+                : 'Offline — click to reconnect and sync'
+            }
+            className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors ${
+              isOnline
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15'
+                : 'border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/20'
             }`}
           >
             {isOnline ? (
@@ -175,12 +172,28 @@ function IntegratedDesignWorkspace({
             ) : (
               <>
                 <WifiOff className="h-3.5 w-3.5 text-amber-400" />
-                <span>Offline - changes are saved locally</span>
+                <span>
+                  Offline
+                  {offlineSync.pendingChangesCount > 0
+                    ? ` - ${offlineSync.pendingChangesCount} pending ${
+                        offlineSync.pendingChangesCount === 1 ? 'change' : 'changes'
+                      }`
+                    : ''}
+                </span>
               </>
             )}
           </button>
 
           <div className="relative">
+            {import.meta.env.DEV && (
+              <button
+                type="button"
+                onClick={offlineSync.simulateConflict}
+                className="mr-2 inline-flex h-7 items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20"
+              >
+                Simulate conflict
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setHistoryOpen((v) => !v)}
@@ -226,18 +239,37 @@ function IntegratedDesignWorkspace({
 
           <button
             type="button"
+            title="Copy invite link"
             onClick={() => {
               const shareUrl = `${window.location.origin}/workspace/${project.id}`;
               void navigator.clipboard?.writeText(shareUrl);
-              showToast(`Copied invite link: ${shareUrl}`);
+              offlineSync.pushToast(
+                {
+                  id: `share-${Date.now()}`,
+                  title: 'Invite link copied to clipboard',
+                  description: shareUrl,
+                  variant: 'success',
+                },
+                3500,
+              );
             }}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
           >
             <Share2 className="h-3.5 w-3.5" />
             Share
           </button>
         </div>
       </header>
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="flex h-7 shrink-0 items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 text-[11px] font-medium text-amber-200"
+        >
+          <WifiOff className="h-3.5 w-3.5 text-amber-400" />
+          <span>Offline mode - changes are saved locally</span>
+        </div>
+      )}
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {template === 'presentation' ? (
@@ -284,12 +316,6 @@ function IntegratedDesignWorkspace({
             onCursorMove={(x, y) => collab.updateCursorPosition({ x, y })}
           />
         )}
-
-        {shareToast && (
-          <div className="pointer-events-auto absolute top-3 right-4 z-30 rounded-lg border border-emerald-500/30 bg-[#131817] px-3 py-2 text-xs text-emerald-300 shadow-xl">
-            {shareToast}
-          </div>
-        )}
       </div>
 
       <footer className="flex h-7 shrink-0 items-center justify-between border-t border-[#212430] bg-[#0F1117] px-4 text-[11px] text-[#8A91A6]">
@@ -306,11 +332,20 @@ function IntegratedDesignWorkspace({
         </div>
       </footer>
 
-      {offlineSync.pendingConflict && (
-        <ConflictReviewModal
+      <ToastContainer
+        toasts={offlineSync.toasts}
+        onDismiss={offlineSync.dismissToast}
+        position="top-right"
+      />
+
+      {offlineSync.pendingConflict && offlineSync.isConflictModalOpen && (
+        <ConflictResolutionModal
           diff={offlineSync.pendingConflict.diff}
-          onApply={(choices) => void offlineSync.applyResolution(choices)}
-          onCancel={() => {
+          offlineDurationLabel={offlineSync.pendingConflict.offlineDurationLabel}
+          onApply={(method, choices) =>
+            void offlineSync.applyResolution(method, choices)
+          }
+          onCancelStayOffline={() => {
             offlineSync.dismissConflictToStayOffline();
             setSimulatedOffline(true);
           }}
@@ -380,6 +415,7 @@ function IntegratedWorkspace({ project }: { project: Project }) {
         project={project}
         projectName={displayProjectName}
         template={resolvedTemplate}
+        collab={collab}
       />
     );
   }
@@ -407,21 +443,17 @@ function IntegratedCanvasWorkspace({
     project.template === 'architecture' ? 'architecture' : 'brainstorming',
   );
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
-  const [shareToast, setShareToast] = useState<string | null>(null);
   const [renderedCount, setRenderedCount] = useState(0);
   const canvasSizeRef = useRef({ width: 1100, height: 700 });
 
-  const showToast = useCallback((msg: string) => {
-    setShareToast(msg);
-    window.setTimeout(() => setShareToast(null), 3500);
-  }, []);
-
+  const browserOnline = useOnlineStatus();
   const offlineSync = useOfflineSync({
     projectId: project.id,
     userId: activeUserId,
-    isOnline: ws.isOnline,
+    browserOnline,
+    simulatedOffline: ws.simulatedOffline,
+    setSimulatedOffline: ws.setSimulatedOffline,
     collab,
-    onToast: showToast,
   });
 
   const realRemoteCursors = collab.collaborators
@@ -568,7 +600,7 @@ function IntegratedCanvasWorkspace({
         }}
         isOnline={ws.isOnline}
         simulatedOffline={ws.simulatedOffline}
-        onToggleSimulatedOffline={() => ws.setSimulatedOffline((v) => !v)}
+        onToggleSimulatedOffline={offlineSync.toggleOnline}
         simulatingTeam={false}
         onToggleSimulatingTeam={() => {}}
         rightPanelOpen={rightPanelOpen}
@@ -576,11 +608,34 @@ function IntegratedCanvasWorkspace({
         onOpenShare={() => {
           const shareUrl = `${window.location.origin}/workspace/${project.id}`;
           void navigator.clipboard?.writeText(shareUrl);
-          showToast(`Copied invite link: ${shareUrl}`);
+          offlineSync.pushToast(
+            {
+              id: `share-${Date.now()}`,
+              title: 'Invite link copied to clipboard',
+              description: shareUrl,
+              variant: 'success',
+            },
+            3500,
+          );
         }}
         onExportJson={handleExportJson}
         versionSnapshots={offlineSync.versionSnapshots}
+        pendingChangesCount={offlineSync.pendingChangesCount}
+        onlineCollaborators={collab.collaborators.filter(
+          (c) => c.userId !== activeUserId && !c.userId.endsWith('__sync_probe'),
+        )}
+        onSimulateConflict={offlineSync.simulateConflict}
       />
+
+      {!ws.isOnline && (
+        <div
+          role="status"
+          className="flex h-7 shrink-0 items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 text-[11px] font-medium text-amber-200"
+        >
+          <WifiOff className="h-3.5 w-3.5 text-amber-400" />
+          <span>Offline mode - changes are saved locally</span>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <WorkspaceLeftToolbar
@@ -709,12 +764,6 @@ function IntegratedCanvasWorkspace({
               </button>
             </div>
           )}
-
-          {shareToast && (
-            <div className="pointer-events-auto absolute top-3 right-4 z-30 rounded-lg border border-emerald-500/30 bg-[#131817] px-3 py-2 text-xs text-emerald-300 shadow-xl">
-              {shareToast}
-            </div>
-          )}
         </main>
 
         {rightPanelOpen && (
@@ -769,12 +818,21 @@ function IntegratedCanvasWorkspace({
         onRunStressTest={ws.runStressTest}
       />
 
-      {offlineSync.pendingConflict && (
-        <ConflictReviewModal
+      <ToastContainer
+        toasts={offlineSync.toasts}
+        onDismiss={offlineSync.dismissToast}
+        position="top-right"
+      />
+
+      {offlineSync.pendingConflict && offlineSync.isConflictModalOpen && (
+        <ConflictResolutionModal
           diff={offlineSync.pendingConflict.diff}
+          offlineDurationLabel={offlineSync.pendingConflict.offlineDurationLabel}
           activeStudio={ws.activeStudio}
-          onApply={(choices) => void offlineSync.applyResolution(choices)}
-          onCancel={() => {
+          onApply={(method, choices) =>
+            void offlineSync.applyResolution(method, choices)
+          }
+          onCancelStayOffline={() => {
             offlineSync.dismissConflictToStayOffline();
             ws.setSimulatedOffline(true);
           }}

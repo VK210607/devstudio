@@ -56,7 +56,7 @@ import { PersonalUndoController } from './undoManager';
 
 const rawWsUrl =
   ((import.meta as { env?: Record<string, string | undefined> }).env
-    ?.VITE_WS_URL as string | undefined) || 'ws://localhost:1234';
+    ?.VITE_WS_URL as string | undefined) || 'ws://127.0.0.1:1234';
 
 const runtimeHost =
   typeof window !== 'undefined' && window.location.hostname
@@ -68,6 +68,9 @@ const DEFAULT_WS_URL =
     ? rawWsUrl.replace('localhost', runtimeHost).replace('127.0.0.1', runtimeHost)
     : rawWsUrl;
 
+const DEBUG_SYNC =
+  typeof import.meta !== 'undefined' &&
+  Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
 const EMPTY_UNDO_STATE: UndoStateSnapshot = {
   canUndo: false,
   canRedo: false,
@@ -83,6 +86,117 @@ export function getIndexedDbNamespace(
   const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeProject = projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
   return `devstudio:yjs:${safeUser}:${safeProject}`;
+}
+
+export interface StandaloneRemoteSnapshotParams {
+  projectId: string;
+  userId: string;
+  wsUrl?: string;
+  auth?: CollaborationInitConfig['auth'];
+  timeoutMs?: number;
+}
+
+/**
+ * Self-contained remote snapshot fetcher.
+ * Creates a temporary Y.Doc and temporary WebsocketProvider (with disableBc: true),
+ * waits up to `timeoutMs` (default 5000ms) for the Yjs "sync" event, extracts the
+ * plain-JSON snapshot and binary update, and destroys the temporary doc/provider.
+ * Never depends on or writes to the live collaboration session.
+ */
+export async function fetchRemoteSnapshotStandalone(
+  options: StandaloneRemoteSnapshotParams,
+): Promise<RemoteSnapshotResult> {
+  const { projectId, userId, wsUrl: customWsUrl, auth, timeoutMs = 5000 } = options;
+  const wsUrl = customWsUrl || DEFAULT_WS_URL;
+  const roomName = getProjectRoomName(projectId);
+
+  const params: Record<string, string> = {
+    ...(auth?.params ?? {}),
+    userId: `${userId}__sync_probe`,
+  };
+  if (auth?.token) {
+    params.token = auth.token;
+  }
+
+  console.log(`[offline-sync] temp provider URL = ${wsUrl}/${roomName}`);
+
+  const remoteDoc = new Y.Doc();
+  const remoteProvider = new WebsocketProvider(wsUrl, roomName, remoteDoc, {
+    connect: true,
+    disableBc: true,
+    params,
+  });
+
+  let synced = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      if (remoteProvider.synced) {
+        synced = true;
+        resolve();
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        cleanup();
+        reject(new Error(`Timed out after ${timeoutMs}ms waiting for sync from ${wsUrl}`));
+      }, timeoutMs);
+
+      const handleSync = (isSynced: boolean) => {
+        if (isSynced) {
+          synced = true;
+          cleanup();
+          resolve();
+        }
+      };
+      const handleError = (event: unknown) => {
+        cleanup();
+        const detail =
+          event instanceof Error
+            ? event.message
+            : typeof event === 'object' && event !== null && 'message' in event
+              ? String((event as { message: unknown }).message)
+              : 'WebSocket connection failed';
+        reject(new Error(detail));
+      };
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        remoteProvider.off('sync', handleSync);
+        remoteProvider.off('connection-error', handleError);
+      };
+
+      remoteProvider.on('sync', handleSync);
+      remoteProvider.on('connection-error', handleError);
+    });
+
+    console.log(`[offline-sync] temp provider synced = ${synced ? 'yes' : 'no'}`);
+
+    const teammateNames: string[] = [];
+    remoteProvider.awareness.getStates().forEach((state) => {
+      const user = state?.user as
+        | { userId?: string; username?: string }
+        | undefined;
+      if (
+        user?.username &&
+        user.userId !== userId &&
+        !user.userId?.endsWith('__sync_probe') &&
+        !teammateNames.includes(user.username)
+      ) {
+        teammateNames.push(user.username);
+      }
+    });
+
+    return {
+      remoteUpdate: Y.encodeStateAsUpdate(remoteDoc),
+      remoteJson: extractDocJsonSnapshot(remoteDoc),
+      teammateNames,
+    };
+  } catch (err) {
+    console.log(`[offline-sync] temp provider synced = ${synced ? 'yes' : 'no'}`);
+    throw err;
+  } finally {
+    remoteProvider.disconnect();
+    remoteProvider.destroy();
+    remoteDoc.destroy();
+  }
 }
 
 export class YjsCollaborationService implements CollaborationService {
@@ -131,7 +245,6 @@ export class YjsCollaborationService implements CollaborationService {
     this.offlineReady = false;
     this.storageError = null;
     this.hasEverConnected = false;
-    this.initConfig = null;
     this.setConnectionStatus('disconnected');
 
     // 1. Attach IndexedDB persistence (namespaced by userId + projectId)
@@ -262,6 +375,9 @@ export class YjsCollaborationService implements CollaborationService {
 
   connect(): void {
     if (!this.provider) return;
+    if (DEBUG_SYNC) {
+      console.log('[offline-sync] provider.connect() called', new Error().stack);
+    }
     this.setConnectionStatus(
       this.hasEverConnected ? 'reconnecting' : 'connecting',
     );
@@ -276,85 +392,18 @@ export class YjsCollaborationService implements CollaborationService {
     this.setConnectionStatus('disconnected');
   }
 
-  async fetchRemoteSnapshot(timeoutMs = 6000): Promise<RemoteSnapshotResult> {
+  async fetchRemoteSnapshot(timeoutMs = 5000): Promise<RemoteSnapshotResult> {
     const config = this.initConfig;
     if (!config) {
       throw new Error('Collaboration session is not initialized.');
     }
-
-    const wsUrl = config.wsUrl || DEFAULT_WS_URL;
-    const roomName = getProjectRoomName(config.projectId);
-    const params: Record<string, string> = {
-      ...(config.auth?.params ?? {}),
-      userId: `${config.userId}__sync_probe`,
-    };
-    if (config.auth?.token) {
-      params.token = config.auth.token;
-    }
-
-    const remoteDoc = new Y.Doc();
-    const remoteProvider = new WebsocketProvider(wsUrl, roomName, remoteDoc, {
-      connect: true,
-      disableBc: true,
-      params,
+    return fetchRemoteSnapshotStandalone({
+      projectId: config.projectId,
+      userId: config.userId,
+      wsUrl: config.wsUrl,
+      auth: config.auth,
+      timeoutMs,
     });
-
-    try {
-      await new Promise<void>((resolve, reject) => {
-        if (remoteProvider.synced) {
-          resolve();
-          return;
-        }
-        const timer = window.setTimeout(() => {
-          cleanup();
-          reject(new Error('Timed out waiting for remote sync snapshot.'));
-        }, timeoutMs);
-
-        const handleSync = (isSynced: boolean) => {
-          if (isSynced) {
-            cleanup();
-            resolve();
-          }
-        };
-        const handleError = () => {
-          cleanup();
-          reject(new Error('WebSocket error while fetching remote snapshot.'));
-        };
-        const cleanup = () => {
-          window.clearTimeout(timer);
-          remoteProvider.off('sync', handleSync);
-          remoteProvider.off('connection-error', handleError);
-        };
-
-        remoteProvider.on('sync', handleSync);
-        remoteProvider.on('connection-error', handleError);
-      });
-
-      const teammateNames: string[] = [];
-      remoteProvider.awareness.getStates().forEach((state) => {
-        const user = state?.user as
-          | { userId?: string; username?: string }
-          | undefined;
-        if (
-          user?.username &&
-          user.userId !== config.userId &&
-          !user.userId?.endsWith('__sync_probe') &&
-          !teammateNames.includes(user.username)
-        ) {
-          teammateNames.push(user.username);
-        }
-      });
-
-      return {
-        remoteUpdate: Y.encodeStateAsUpdate(remoteDoc),
-        remoteJson: extractDocJsonSnapshot(remoteDoc),
-        teammateNames,
-      };
-    } finally {
-      remoteProvider.disconnect();
-      remoteProvider.destroy();
-      remoteDoc.destroy();
-    }
   }
 
   applyConflictResolution(
@@ -402,7 +451,6 @@ export class YjsCollaborationService implements CollaborationService {
     this.offlineReady = false;
     this.storageError = null;
     this.hasEverConnected = false;
-    this.initConfig = null;
     this.setConnectionStatus('disconnected');
   }
 

@@ -41,6 +41,9 @@ interface WorkspaceTopBarProps {
   onOpenShare: () => void;
   onExportJson: () => void;
   versionSnapshots?: VersionHistorySnapshot[];
+  pendingChangesCount?: number;
+  onlineCollaborators?: Array<{ userId: string; username: string; cursorColor: string }>;
+  onSimulateConflict?: () => void;
 }
 
 export function WorkspaceTopBar({
@@ -53,7 +56,7 @@ export function WorkspaceTopBar({
   onUndo,
   onRedo,
   isOnline,
-  simulatedOffline,
+  simulatedOffline: _simulatedOffline,
   onToggleSimulatedOffline,
   simulatingTeam,
   onToggleSimulatingTeam,
@@ -62,6 +65,9 @@ export function WorkspaceTopBar({
   onOpenShare,
   onExportJson,
   versionSnapshots = [],
+  pendingChangesCount = 0,
+  onlineCollaborators = [],
+  onSimulateConflict,
 }: WorkspaceTopBarProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   return (
@@ -152,55 +158,99 @@ export function WorkspaceTopBar({
           </button>
         </div>
 
-        {/* Live Team Simulation Toggle */}
-        <button
-          type="button"
-          onClick={onToggleSimulatingTeam}
-          title="Toggle simulated live collaborator cursors and concurrent edits"
-          className={cn(
-            'hidden h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors lg:inline-flex',
-            simulatingTeam
-              ? 'border-violet-500/45 bg-violet-500/15 text-violet-200'
-              : 'border-[#262A38] bg-[#151822] text-[#9CA3B8] hover:border-[#343A4E] hover:text-white',
-          )}
-        >
-          <Radio
+        {/* Live Team Simulation Toggle (DEV only) */}
+        {import.meta.env.DEV && (
+          <button
+            type="button"
+            onClick={onToggleSimulatingTeam}
+            title="Dev-only: Toggle simulated live collaborator cursors"
             className={cn(
-              'h-3 w-3',
-              simulatingTeam && 'animate-pulse text-violet-400',
+              'hidden h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors lg:inline-flex',
+              simulatingTeam
+                ? 'border-violet-500/45 bg-violet-500/15 text-violet-200'
+                : 'border-[#262A38] bg-[#151822] text-[#9CA3B8] hover:border-[#343A4E] hover:text-white',
             )}
-          />
-          <span>{simulatingTeam ? 'Live Team On' : 'Sim Team'}</span>
-        </button>
+          >
+            <Radio
+              className={cn(
+                'h-3 w-3',
+                simulatingTeam && 'animate-pulse text-violet-400',
+              )}
+            />
+            <span>{simulatingTeam ? 'Live Team On' : 'Sim Team'}</span>
+          </button>
+        )}
 
-        {/* Offline-First Toggle & Clear Local-Save Badge */}
+        {/* Dev-only Simulate Conflict Button */}
+        {import.meta.env.DEV && onSimulateConflict && (
+          <button
+            type="button"
+            onClick={onSimulateConflict}
+            title="Dev-only: open Conflict Resolution modal with a simulated conflict"
+            className="hidden h-8 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/20 lg:inline-flex"
+          >
+            <span>Simulate conflict</span>
+          </button>
+        )}
+
+        <div className="hidden h-4 w-px bg-[#242836] sm:block" />
+
+        {/* Sync Status Pill */}
         <button
           type="button"
           onClick={onToggleSimulatedOffline}
           title={
-            simulatedOffline
-              ? 'Offline mode active — click to reconnect and review conflicts'
-              : 'Click to go offline and edit locally'
+            isOnline
+              ? 'Online — click to go offline and edit locally'
+              : 'Offline — click to reconnect and sync changes'
           }
           className={cn(
-            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors',
+            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400',
             isOnline
-              ? 'border-[#262A38] bg-[#151822] text-[#9CA3B8] hover:border-[#343A4E] hover:text-white'
-              : 'border-amber-500/50 bg-amber-500/15 text-amber-200',
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15'
+              : 'border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/20',
           )}
         >
           {isOnline ? (
             <>
               <Wifi className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="hidden xl:inline">Online</span>
+              <span>Online</span>
             </>
           ) : (
             <>
               <WifiOff className="h-3.5 w-3.5 text-amber-400" />
-              <span>Offline - changes are saved locally</span>
+              <span>
+                Offline
+                {pendingChangesCount > 0
+                  ? ` - ${pendingChangesCount} pending ${pendingChangesCount === 1 ? 'change' : 'changes'}`
+                  : ''}
+              </span>
             </>
           )}
         </button>
+
+        {/* Live Collaborator Avatars with Presence Dots */}
+        {onlineCollaborators.length > 0 ? (
+          <div className="hidden items-center -space-x-1.5 xl:flex">
+            {onlineCollaborators.slice(0, 4).map((c) => (
+              <div
+                key={c.userId}
+                title={`${c.username} (online)`}
+                className="relative flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#0F1117] text-[10px] font-semibold text-white"
+                style={{ backgroundColor: c.cursorColor || '#6366F1' }}
+              >
+                {c.username.slice(0, 2).toUpperCase()}
+                <span className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full border border-[#0F1117] bg-emerald-400" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="hidden xl:block">
+            <AvatarStack collaborators={project.collaborators} maxVisible={3} />
+          </div>
+        )}
+
+        <div className="hidden h-4 w-px bg-[#242836] sm:block" />
 
         {/* Version History */}
         <div className="relative">
@@ -265,7 +315,8 @@ export function WorkspaceTopBar({
         <button
           type="button"
           onClick={onOpenShare}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 text-xs font-medium text-white shadow-sm transition-colors hover:bg-indigo-500"
+          title="Copy invite link"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 text-xs font-medium text-white shadow-sm transition-colors hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
         >
           <Share2 className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Share</span>

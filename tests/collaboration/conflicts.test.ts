@@ -2,16 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as Y from 'yjs';
 import {
+  applyResolution,
   applyResolvedSnapshotToDoc,
-  computeThreeWayDiff,
-  CONFLICT_RESOLUTION_ORIGIN,
-  createProjectDocument,
+  diff3,
   extractDocJsonSnapshot,
-  LOCAL_USER_ORIGIN,
-  PersonalUndoController,
-  resolveSnapshot,
   snapshotToArrays,
   threeWayMergeText,
+} from '../../src/collab/conflicts';
+import {
+  CONFLICT_RESOLUTION_ORIGIN,
+  createProjectDocument,
+  LOCAL_USER_ORIGIN,
+  PersonalUndoController,
 } from '../../src/collaboration';
 import type { CanvasNode } from '../../src/types/canvas';
 
@@ -87,7 +89,7 @@ test('computeThreeWayDiff auto-merges Y (added) and Z (deleted) while flagging X
   writeNodesToDoc(docB, [nodeXB]);
   const theirSnap = extractDocJsonSnapshot(docB);
 
-  const diff = computeThreeWayDiff(baseSnap, mineSnap, theirSnap, 'Bob');
+  const diff = diff3(baseSnap, mineSnap, theirSnap, 'Bob');
 
   assert.equal(diff.conflicts.length, 1);
   assert.equal(diff.conflicts[0].id, 'X');
@@ -98,26 +100,56 @@ test('computeThreeWayDiff auto-merges Y (added) and Z (deleted) while flagging X
   // Y added by A and Z deleted by B should be auto-merged
   assert.equal(diff.autoMerged.length, 2);
 
-  // Option 1: Keep mine for X
-  const resolvedMine = resolveSnapshot(diff, { [diff.conflicts[0].key]: 'mine' });
+  // Method 1: Choose one side ('mine' and 'theirs')
+  const resolvedMine = applyResolution(diff, 'choose-one', { side: 'mine' });
   const arrMine = snapshotToArrays(resolvedMine).boards.brainstorming.nodes;
   assert.equal(arrMine.find((n) => n.id === 'X')?.title, 'A Title X');
   assert.ok(arrMine.find((n) => n.id === 'Y'));
   assert.equal(arrMine.find((n) => n.id === 'Z'), undefined);
 
-  // Option 2: Keep theirs for X
-  const resolvedTheirs = resolveSnapshot(diff, { [diff.conflicts[0].key]: 'theirs' });
+  const resolvedTheirs = applyResolution(diff, 'choose-one', { side: 'theirs' });
   const arrTheirs = snapshotToArrays(resolvedTheirs).boards.brainstorming.nodes;
   assert.equal(arrTheirs.find((n) => n.id === 'X')?.title, 'B Title X');
   assert.ok(arrTheirs.find((n) => n.id === 'Y'));
   assert.equal(arrTheirs.find((n) => n.id === 'Z'), undefined);
 
-  // Option 3: Merge both -> combines A's x=250 and B's color='emerald', falls back to theirs ('B Title X') for overlapping title
-  const resolvedMerge = resolveSnapshot(diff, { [diff.conflicts[0].key]: 'merge' });
+  // Method 2: Merge both -> combines A's x=250 and B's color='emerald', falls back to theirs ('B Title X') for overlapping title
+  const resolvedMerge = applyResolution(diff, 'merge-both', {});
   const mergedX = snapshotToArrays(resolvedMerge).boards.brainstorming.nodes.find((n) => n.id === 'X')!;
   assert.equal(mergedX.x, 250);
   assert.equal(mergedX.color, 'emerald');
   assert.equal(mergedX.title, 'B Title X');
+
+  // Method 3: Pick elements from each
+  const resolvedPick = applyResolution(diff, 'pick-elements', {
+    elementChoices: { [diff.conflicts[0].key]: 'mine' },
+  });
+  const arrPick = snapshotToArrays(resolvedPick).boards.brainstorming.nodes;
+  assert.equal(arrPick.find((n) => n.id === 'X')?.title, 'A Title X');
+  assert.ok(arrPick.find((n) => n.id === 'Y'));
+  assert.equal(arrPick.find((n) => n.id === 'Z'), undefined);
+});
+
+test('diff3 reports zero conflicts when changes are on disjoint elements', () => {
+  const { doc: baseDoc } = createProjectDocument();
+  writeNodesToDoc(baseDoc, [makeNode('X', 'Base X'), makeNode('Z', 'Base Z')]);
+  const baseSnap = extractDocJsonSnapshot(baseDoc);
+
+  const { doc: mineDoc } = createProjectDocument();
+  writeNodesToDoc(mineDoc, [makeNode('X', 'Base X'), makeNode('Z', 'Base Z'), makeNode('Y', 'Added Y')]);
+  const mineSnap = extractDocJsonSnapshot(mineDoc);
+
+  const { doc: theirDoc } = createProjectDocument();
+  writeNodesToDoc(theirDoc, [makeNode('X', 'Base X')]); // Deleted Z
+  const theirSnap = extractDocJsonSnapshot(theirDoc);
+
+  const diff = diff3(baseSnap, mineSnap, theirSnap, 'Bob');
+  assert.equal(diff.conflicts.length, 0);
+  assert.equal(diff.autoMerged.length, 2);
+
+  const resolved = applyResolution(diff, 'choose-one', { side: 'theirs' });
+  const nodes = snapshotToArrays(resolved).boards.brainstorming.nodes;
+  assert.deepEqual(nodes.map((n) => n.id).sort(), ['X', 'Y']);
 });
 
 test('detects edit-vs-delete and delete-vs-edit conflicts', () => {
@@ -135,7 +167,7 @@ test('detects edit-vs-delete and delete-vs-edit conflicts', () => {
   writeNodesToDoc(theirDoc, [makeNode('B', 'Node B edited by them')]); // A deleted by them
   const theirSnap = extractDocJsonSnapshot(theirDoc);
 
-  const diff = computeThreeWayDiff(baseSnap, mineSnap, theirSnap, 'Teammate');
+  const diff = diff3(baseSnap, mineSnap, theirSnap, 'Teammate');
   assert.equal(diff.conflicts.length, 2);
 
   const conflictA = diff.conflicts.find((c) => c.id === 'A')!;
@@ -160,8 +192,8 @@ test('applyResolvedSnapshotToDoc runs in a single CONFLICT_RESOLUTION_ORIGIN tra
   const mineSnap = extractDocJsonSnapshot(liveDoc);
   const theirSnap = extractDocJsonSnapshot(remoteDoc);
 
-  const diff = computeThreeWayDiff(baseSnap, mineSnap, theirSnap, 'Remote');
-  const resolved = resolveSnapshot(diff, { [diff.conflicts[0].key]: 'mine' });
+  const diff = diff3(baseSnap, mineSnap, theirSnap, 'Remote');
+  const resolved = applyResolution(diff, 'choose-one', { side: 'mine' });
 
   const origins: unknown[] = [];
   liveDoc.on('afterTransaction', (tr) => origins.push(tr.origin));
