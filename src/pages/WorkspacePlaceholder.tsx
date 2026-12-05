@@ -1,10 +1,15 @@
-import { ArrowLeft, Loader2, Share2, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, History, Loader2, Share2, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import * as Y from 'yjs';
-import { useCollaboration } from '../collaboration';
+import {
+  LOCAL_USER_ORIGIN,
+  useCollaboration,
+  useOfflineSync,
+} from '../collaboration';
 import { DesignStudio } from '../components/studio/DesignStudio';
 import { PresentationStudio } from '../components/studio/PresentationStudio';
+import { ConflictReviewModal } from '../components/workspace/ConflictReviewModal';
 import { InteractiveCanvas } from '../components/workspace/InteractiveCanvas';
 import { PerformanceDiagnosticPanel } from '../components/workspace/PerformanceDiagnosticPanel';
 import { WorkspaceLeftToolbar } from '../components/workspace/WorkspaceLeftToolbar';
@@ -13,6 +18,7 @@ import { WorkspaceStatusBar } from '../components/workspace/WorkspaceStatusBar';
 import { WorkspaceTopBar } from '../components/workspace/WorkspaceTopBar';
 import { useAuth } from '../context/AuthContext';
 import { useCanvasWorkspace } from '../hooks/useCanvasWorkspace';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { MOCK_CURRENT_USER } from '../mocks/dashboardData';
 import { projectService } from '../services/projectService';
 import {
@@ -50,6 +56,23 @@ function IntegratedDesignWorkspace({
   const [showCursors, setShowCursors] = useState(true);
   const [fitTrigger, setFitTrigger] = useState(0);
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const browserOnline = useOnlineStatus();
+  const [simulatedOffline, setSimulatedOffline] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const isOnline = browserOnline && !simulatedOffline;
+
+  const showToast = useCallback((msg: string) => {
+    setShareToast(msg);
+    window.setTimeout(() => setShareToast(null), 3500);
+  }, []);
+
+  const offlineSync = useOfflineSync({
+    projectId: project.id,
+    userId: activeUser.id,
+    isOnline,
+    collab,
+    onToast: showToast,
+  });
 
   // Sync DesignElements and Slides in real time through Y.Doc
   useEffect(() => {
@@ -110,7 +133,7 @@ function IntegratedDesignWorkspace({
         }
         m.set('designElements', JSON.stringify(nextElements));
         m.set('slides', JSON.stringify(nextSlides));
-      });
+      }, LOCAL_USER_ORIGIN);
     }
   };
 
@@ -130,23 +153,90 @@ function IntegratedDesignWorkspace({
             {template === 'presentation' ? 'Presentation' : 'UI Wireframe'}
           </span>
           <span className="text-[11px] text-[#7D859A]">
-            {collab.collaborators.length} online
+            {isOnline ? `${collab.collaborators.length} online` : '0 online'}
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            const shareUrl = `${window.location.origin}/workspace/${project.id}`;
-            void navigator.clipboard?.writeText(shareUrl);
-            setShareToast(`Copied invite link: ${shareUrl}`);
-            window.setTimeout(() => setShareToast(null), 3500);
-          }}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
-        >
-          <Share2 className="h-3.5 w-3.5" />
-          Share
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSimulatedOffline((v) => !v)}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors ${
+              isOnline
+                ? 'border-[#262A38] bg-[#151822] text-[#9CA3B8] hover:text-white'
+                : 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+            }`}
+          >
+            {isOnline ? (
+              <>
+                <Wifi className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Online</span>
+              </>
+            ) : (
+              <>
+                <WifiOff className="h-3.5 w-3.5 text-amber-400" />
+                <span>Offline - changes are saved locally</span>
+              </>
+            )}
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#262A38] bg-[#151822] px-2.5 text-xs font-medium text-[#CBD2E1] hover:bg-[#1B1F2C]"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>History</span>
+              {offlineSync.versionSnapshots.length > 0 && (
+                <span className="rounded bg-indigo-500/20 px-1 text-[10px] text-indigo-300">
+                  {offlineSync.versionSnapshots.length}
+                </span>
+              )}
+            </button>
+            {historyOpen && (
+              <div className="absolute top-9 right-0 z-50 w-64 rounded-xl border border-[#272C3D] bg-[#131620] p-2.5 shadow-2xl">
+                <div className="mb-1.5 text-[11px] font-semibold text-[#E2E6F0]">
+                  Version History
+                </div>
+                {offlineSync.versionSnapshots.length === 0 ? (
+                  <p className="text-[11px] text-[#7D859A]">
+                    No merge snapshots yet.
+                  </p>
+                ) : (
+                  <ul className="max-h-48 space-y-1.5 overflow-y-auto">
+                    {offlineSync.versionSnapshots.map((snap) => (
+                      <li
+                        key={snap.id}
+                        className="rounded-lg border border-[#212533] bg-[#0D1017] px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="font-medium text-indigo-200">
+                          {snap.label}
+                        </div>
+                        <div className="text-[10px] text-[#7D859A]">
+                          {new Date(snap.createdAt).toLocaleTimeString()}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const shareUrl = `${window.location.origin}/workspace/${project.id}`;
+              void navigator.clipboard?.writeText(shareUrl);
+              showToast(`Copied invite link: ${shareUrl}`);
+            }}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            Share
+          </button>
+        </div>
       </header>
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -215,6 +305,17 @@ function IntegratedDesignWorkspace({
           <span>{Math.round(zoom * 100)}%</span>
         </div>
       </footer>
+
+      {offlineSync.pendingConflict && (
+        <ConflictReviewModal
+          diff={offlineSync.pendingConflict.diff}
+          onApply={(choices) => void offlineSync.applyResolution(choices)}
+          onCancel={() => {
+            offlineSync.dismissConflictToStayOffline();
+            setSimulatedOffline(true);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -310,6 +411,19 @@ function IntegratedCanvasWorkspace({
   const [renderedCount, setRenderedCount] = useState(0);
   const canvasSizeRef = useRef({ width: 1100, height: 700 });
 
+  const showToast = useCallback((msg: string) => {
+    setShareToast(msg);
+    window.setTimeout(() => setShareToast(null), 3500);
+  }, []);
+
+  const offlineSync = useOfflineSync({
+    projectId: project.id,
+    userId: activeUserId,
+    isOnline: ws.isOnline,
+    collab,
+    onToast: showToast,
+  });
+
   const realRemoteCursors = collab.collaborators
     .filter((c) => c.userId !== activeUserId && c.cursorPosition)
     .map((c) => ({
@@ -362,6 +476,7 @@ function IntegratedCanvasWorkspace({
             nodes: parsedNodes,
             connectors: parsedConnectors,
           });
+          ws.replaceStudioBoard(ws.activeStudio, parsedNodes, parsedConnectors);
         } catch {
           // ignore malformed JSON
         }
@@ -405,7 +520,7 @@ function IntegratedCanvasWorkspace({
       }
       m.set('nodes', rawNodes);
       m.set('connectors', rawConnectors);
-    });
+    }, LOCAL_USER_ORIGIN);
   }, [
     collab.document,
     collab.sharedCollections,
@@ -461,10 +576,10 @@ function IntegratedCanvasWorkspace({
         onOpenShare={() => {
           const shareUrl = `${window.location.origin}/workspace/${project.id}`;
           void navigator.clipboard?.writeText(shareUrl);
-          setShareToast(`Copied invite link: ${shareUrl}`);
-          window.setTimeout(() => setShareToast(null), 3500);
+          showToast(`Copied invite link: ${shareUrl}`);
         }}
         onExportJson={handleExportJson}
+        versionSnapshots={offlineSync.versionSnapshots}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -653,6 +768,18 @@ function IntegratedCanvasWorkspace({
         onFitToScreen={() => ws.fitToScreen(1100, 700)}
         onRunStressTest={ws.runStressTest}
       />
+
+      {offlineSync.pendingConflict && (
+        <ConflictReviewModal
+          diff={offlineSync.pendingConflict.diff}
+          activeStudio={ws.activeStudio}
+          onApply={(choices) => void offlineSync.applyResolution(choices)}
+          onCancel={() => {
+            offlineSync.dismissConflictToStayOffline();
+            ws.setSimulatedOffline(true);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -5,7 +5,12 @@
  */
 export const LOCAL_USER_ORIGIN = 'devstudio:local-user';
 export const SYSTEM_INIT_ORIGIN = 'devstudio:system-init';
+export const CONFLICT_RESOLUTION_ORIGIN = 'conflict-resolution';
 
 export function isLocalUserTransaction(origin: unknown): boolean {
   return origin === LOCAL_USER_ORIGIN;
+}
+
+export function isConflictResolutionTransaction(origin: unknown): boolean {
+  return origin === CONFLICT_RESOLUTION_ORIGIN;
 }

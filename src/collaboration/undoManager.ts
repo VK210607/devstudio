@@ -1,5 +1,8 @@
 import * as Y from 'yjs';
-import { LOCAL_USER_ORIGIN } from './transactions';
+import {
+  CONFLICT_RESOLUTION_ORIGIN,
+  LOCAL_USER_ORIGIN,
+} from './transactions';
 import type { SharedCollections } from './types';
 
 export const DEFAULT_UNDO_HISTORY_BUDGET = 100;
@@ -14,8 +17,9 @@ export interface UndoStateSnapshot {
 
 /**
  * Wraps Y.UndoManager for selective personal undo/redo.
- * Tracks only `LOCAL_USER_ORIGIN` so remote collaborator edits and
- * IndexedDB hydration are excluded from the local user's undo stack.
+ * Tracks `LOCAL_USER_ORIGIN` and `CONFLICT_RESOLUTION_ORIGIN` so remote
+ * collaborator edits and IndexedDB hydration are excluded from the local
+ * user's undo stack, and conflict resolution is a single undo step.
  */
 export class PersonalUndoController {
   private manager: Y.UndoManager;
@@ -30,9 +34,9 @@ export class PersonalUndoController {
   ) {
     this.maxActions = maxActions;
     this.manager = new Y.UndoManager(
-      [collections.objects, collections.connectors],
+      [collections.objects, collections.connectors, collections.boards],
       {
-        trackedOrigins: new Set([LOCAL_USER_ORIGIN]),
+        trackedOrigins: new Set([LOCAL_USER_ORIGIN, CONFLICT_RESOLUTION_ORIGIN]),
         captureTimeout: 400,
       },
     );

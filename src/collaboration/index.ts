@@ -10,3 +10,6 @@ export {
   PersonalUndoController,
 } from './undoManager';
 export * from './useCollaboration';
+export * from './conflicts';
+export * from './offlineStorage';
+export * from './useOfflineSync';
