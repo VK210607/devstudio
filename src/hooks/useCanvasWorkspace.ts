@@ -132,8 +132,14 @@ export function useCanvasWorkspace(
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // BroadcastChannel multi-tab synchronization
+  // BroadcastChannel multi-tab synchronization (disabled while offline)
   useEffect(() => {
+    if (!isOnline) {
+      channelRef.current?.close();
+      channelRef.current = null;
+      return;
+    }
+
     const channel = openWorkspaceBroadcastChannel(
       project.id,
       (packet: SyncBroadcastPacket) => {
@@ -184,14 +190,13 @@ export function useCanvasWorkspace(
       channel.close();
       channelRef.current = null;
     };
-  }, [project.id]);
+  }, [project.id, isOnline]);
 
-  // Flush offline queue & chat messages upon reconnecting
+  // Clear queued chat messages upon reconnecting (canvas ops are resolved via Yjs 3-way merge)
   useEffect(() => {
     if (!isOnline) return;
 
     const flushTimer = window.setTimeout(() => {
-      let flushedAny = false;
       setWorkspace((prev) => {
         const hasPendingOps = prev.pendingOps.length > 0;
         const hasQueuedMsgs = prev.messages.some(
@@ -200,25 +205,6 @@ export function useCanvasWorkspace(
         if (!hasPendingOps && !hasQueuedMsgs) {
           return prev;
         }
-
-        flushedAny = true;
-        for (const op of prev.pendingOps) {
-          channelRef.current?.post({
-            type: 'op',
-            senderTabId: TAB_ID,
-            op,
-          });
-        }
-        for (const msg of prev.messages) {
-          if (msg.syncStatus === 'queued') {
-            channelRef.current?.post({
-              type: 'chat',
-              senderTabId: TAB_ID,
-              message: { ...msg, syncStatus: 'synced' },
-            });
-          }
-        }
-
         return {
           ...prev,
           pendingOps: [],
@@ -227,14 +213,6 @@ export function useCanvasWorkspace(
           ),
         };
       });
-
-      if (flushedAny) {
-        setIsSyncing(true);
-        window.setTimeout(() => {
-          setIsSyncing(false);
-          setSyncLatencyMs(Math.floor(12 + Math.random() * 14));
-        }, 420);
-      }
     }, 0);
 
     return () => window.clearTimeout(flushTimer);
@@ -1370,5 +1348,25 @@ export function useCanvasWorkspace(
     runStressTest,
     sendChatMessage,
     broadcastCursor,
+    replaceStudioBoard: useCallback(
+      (
+        studio: StudioMode,
+        nodes: CanvasNode[],
+        connectors: CanvasConnector[],
+      ) => {
+        setWorkspace((prev) => ({
+          ...prev,
+          boards: {
+            ...prev.boards,
+            [studio]: {
+              ...prev.boards[studio],
+              nodes,
+              connectors,
+            },
+          },
+        }));
+      },
+      [],
+    ),
   };
 }

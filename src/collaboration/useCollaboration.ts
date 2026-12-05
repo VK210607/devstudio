@@ -12,6 +12,7 @@ import type {
   CreateConnectorInput,
   CursorPoint,
   DragPreviewState,
+  RemoteSnapshotResult,
   SharedCollections,
   UndoStateSnapshot,
   UpdateCanvasObjectProperties,
@@ -47,6 +48,11 @@ export interface UseCollaborationReturn {
 
   connect: () => void;
   disconnect: () => void;
+  fetchRemoteSnapshot: (timeoutMs?: number) => Promise<RemoteSnapshotResult>;
+  applyConflictResolution: (
+    resolved: import('./conflicts').DocJsonSnapshot,
+    remoteUpdate?: Uint8Array,
+  ) => void;
   undo: () => boolean;
   redo: () => boolean;
   stopCapturing: () => void;
@@ -176,6 +182,20 @@ export function useCollaboration(
     serviceRef.current.disconnect();
   }, []);
 
+  const fetchRemoteSnapshot = useCallback((timeoutMs?: number) => {
+    return serviceRef.current.fetchRemoteSnapshot(timeoutMs);
+  }, []);
+
+  const applyConflictResolution = useCallback(
+    (
+      resolved: import('./conflicts').DocJsonSnapshot,
+      remoteUpdate?: Uint8Array,
+    ) => {
+      serviceRef.current.applyConflictResolution(resolved, remoteUpdate);
+    },
+    [],
+  );
+
   const undo = useCallback(() => {
     return serviceRef.current.undo();
   }, []);
@@ -277,6 +297,8 @@ export function useCollaboration(
     sharedCollections,
     connect,
     disconnect,
+    fetchRemoteSnapshot,
+    applyConflictResolution,
     undo,
     redo,
     stopCapturing,

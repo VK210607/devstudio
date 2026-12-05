@@ -11,7 +11,7 @@
     "start:server": "npm --prefix sync-server run start",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test:collab": "tsx --test tests/collaboration/collaboration.test.ts",
+    "test:collab": "tsx --test tests/collaboration/collaboration.test.ts tests/collaboration/conflicts.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

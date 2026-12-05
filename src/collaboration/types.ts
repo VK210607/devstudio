@@ -63,11 +63,22 @@ export interface UndoStateSnapshot {
 
 export type UnsubscribeFn = () => void;
 
+export interface RemoteSnapshotResult {
+  remoteUpdate: Uint8Array;
+  remoteJson: import('./conflicts').DocJsonSnapshot;
+  teammateNames: string[];
+}
+
 export interface CollaborationService {
   initializeCollaboration(config: CollaborationInitConfig): void;
   connect(): void;
   disconnect(): void;
   destroy(): void;
+  fetchRemoteSnapshot(timeoutMs?: number): Promise<RemoteSnapshotResult>;
+  applyConflictResolution(
+    resolved: import('./conflicts').DocJsonSnapshot,
+    remoteUpdate?: Uint8Array,
+  ): void;
   getConnectionStatus(): ConnectionStatus;
   isSynced(): boolean;
   isOfflineReady(): boolean;

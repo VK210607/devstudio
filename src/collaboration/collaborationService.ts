@@ -23,7 +23,16 @@ import {
   moveObject,
   updateObject,
 } from './objectOperations';
-import { isLocalUserTransaction, LOCAL_USER_ORIGIN } from './transactions';
+import {
+  applyResolvedSnapshotToDoc,
+  extractDocJsonSnapshot,
+  type DocJsonSnapshot,
+} from './conflicts';
+import {
+  CONFLICT_RESOLUTION_ORIGIN,
+  isLocalUserTransaction,
+  LOCAL_USER_ORIGIN,
+} from './transactions';
 import type {
   CanvasConnector,
   CanvasObject,
@@ -36,6 +45,7 @@ import type {
   CursorPoint,
   DocumentUpdateEvent,
   DragPreviewState,
+  RemoteSnapshotResult,
   SharedCollections,
   UndoStateSnapshot,
   UnsubscribeFn,
@@ -87,6 +97,7 @@ export class YjsCollaborationService implements CollaborationService {
   private offlineReady = false;
   private storageError: string | null = null;
   private hasEverConnected = false;
+  private initConfig: CollaborationInitConfig | null = null;
 
   private objectSubscribers = new Set<{
     boardId?: string;
@@ -111,6 +122,7 @@ export class YjsCollaborationService implements CollaborationService {
 
   initializeCollaboration(config: CollaborationInitConfig): void {
     this.destroy();
+    this.initConfig = config;
 
     const { doc, collections } = createProjectDocument();
     this.doc = doc;
@@ -119,6 +131,7 @@ export class YjsCollaborationService implements CollaborationService {
     this.offlineReady = false;
     this.storageError = null;
     this.hasEverConnected = false;
+    this.initConfig = null;
     this.setConnectionStatus('disconnected');
 
     // 1. Attach IndexedDB persistence (namespaced by userId + projectId)
@@ -165,6 +178,7 @@ export class YjsCollaborationService implements CollaborationService {
 
     const provider = new WebsocketProvider(wsUrl, roomName, doc, {
       connect: false,
+      disableBc: true,
       params,
     });
     this.provider = provider;
@@ -262,6 +276,101 @@ export class YjsCollaborationService implements CollaborationService {
     this.setConnectionStatus('disconnected');
   }
 
+  async fetchRemoteSnapshot(timeoutMs = 6000): Promise<RemoteSnapshotResult> {
+    const config = this.initConfig;
+    if (!config) {
+      throw new Error('Collaboration session is not initialized.');
+    }
+
+    const wsUrl = config.wsUrl || DEFAULT_WS_URL;
+    const roomName = getProjectRoomName(config.projectId);
+    const params: Record<string, string> = {
+      ...(config.auth?.params ?? {}),
+      userId: `${config.userId}__sync_probe`,
+    };
+    if (config.auth?.token) {
+      params.token = config.auth.token;
+    }
+
+    const remoteDoc = new Y.Doc();
+    const remoteProvider = new WebsocketProvider(wsUrl, roomName, remoteDoc, {
+      connect: true,
+      disableBc: true,
+      params,
+    });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (remoteProvider.synced) {
+          resolve();
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          cleanup();
+          reject(new Error('Timed out waiting for remote sync snapshot.'));
+        }, timeoutMs);
+
+        const handleSync = (isSynced: boolean) => {
+          if (isSynced) {
+            cleanup();
+            resolve();
+          }
+        };
+        const handleError = () => {
+          cleanup();
+          reject(new Error('WebSocket error while fetching remote snapshot.'));
+        };
+        const cleanup = () => {
+          window.clearTimeout(timer);
+          remoteProvider.off('sync', handleSync);
+          remoteProvider.off('connection-error', handleError);
+        };
+
+        remoteProvider.on('sync', handleSync);
+        remoteProvider.on('connection-error', handleError);
+      });
+
+      const teammateNames: string[] = [];
+      remoteProvider.awareness.getStates().forEach((state) => {
+        const user = state?.user as
+          | { userId?: string; username?: string }
+          | undefined;
+        if (
+          user?.username &&
+          user.userId !== config.userId &&
+          !user.userId?.endsWith('__sync_probe') &&
+          !teammateNames.includes(user.username)
+        ) {
+          teammateNames.push(user.username);
+        }
+      });
+
+      return {
+        remoteUpdate: Y.encodeStateAsUpdate(remoteDoc),
+        remoteJson: extractDocJsonSnapshot(remoteDoc),
+        teammateNames,
+      };
+    } finally {
+      remoteProvider.disconnect();
+      remoteProvider.destroy();
+      remoteDoc.destroy();
+    }
+  }
+
+  applyConflictResolution(
+    resolved: DocJsonSnapshot,
+    remoteUpdate?: Uint8Array,
+  ): void {
+    const doc = this.requireDoc();
+    applyResolvedSnapshotToDoc(
+      doc,
+      resolved,
+      remoteUpdate,
+      CONFLICT_RESOLUTION_ORIGIN,
+    );
+    this.connect();
+  }
+
   destroy(): void {
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
@@ -293,6 +402,7 @@ export class YjsCollaborationService implements CollaborationService {
     this.offlineReady = false;
     this.storageError = null;
     this.hasEverConnected = false;
+    this.initConfig = null;
     this.setConnectionStatus('disconnected');
   }
 

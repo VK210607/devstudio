@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   Boxes,
   Download,
+  History,
   Lightbulb,
   PanelRightClose,
   PanelRightOpen,
@@ -12,7 +13,9 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import type { VersionHistorySnapshot } from '../../collaboration/offlineStorage';
 import type { Project } from '../../types';
 import type { StudioMode } from '../../types/canvas';
 import { cn } from '../../utils/format';
@@ -37,6 +40,7 @@ interface WorkspaceTopBarProps {
   onToggleRightPanel: () => void;
   onOpenShare: () => void;
   onExportJson: () => void;
+  versionSnapshots?: VersionHistorySnapshot[];
 }
 
 export function WorkspaceTopBar({
@@ -57,7 +61,9 @@ export function WorkspaceTopBar({
   onToggleRightPanel,
   onOpenShare,
   onExportJson,
+  versionSnapshots = [],
 }: WorkspaceTopBarProps) {
+  const [historyOpen, setHistoryOpen] = useState(false);
   return (
     <header className="z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-[#212533] bg-[#0F1117] px-3 sm:px-4">
       {/* Left: Back + Brand + Project Name */}
@@ -167,20 +173,20 @@ export function WorkspaceTopBar({
           <span>{simulatingTeam ? 'Live Team On' : 'Sim Team'}</span>
         </button>
 
-        {/* Offline-First Test Toggle */}
+        {/* Offline-First Toggle & Clear Local-Save Badge */}
         <button
           type="button"
           onClick={onToggleSimulatedOffline}
           title={
             simulatedOffline
-              ? 'Simulated Offline active — click to reconnect and sync'
-              : 'Click to simulate offline mode & test queued sync'
+              ? 'Offline mode active — click to reconnect and review conflicts'
+              : 'Click to go offline and edit locally'
           }
           className={cn(
             'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors',
             isOnline
               ? 'border-[#262A38] bg-[#151822] text-[#9CA3B8] hover:border-[#343A4E] hover:text-white'
-              : 'border-amber-500/45 bg-amber-500/15 text-amber-200',
+              : 'border-amber-500/50 bg-amber-500/15 text-amber-200',
           )}
         >
           {isOnline ? (
@@ -191,12 +197,56 @@ export function WorkspaceTopBar({
           ) : (
             <>
               <WifiOff className="h-3.5 w-3.5 text-amber-400" />
-              <span className="hidden sm:inline">
-                {simulatedOffline ? 'Offline Sim' : 'Offline'}
-              </span>
+              <span>Offline - changes are saved locally</span>
             </>
           )}
         </button>
+
+        {/* Version History */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            title="Version history snapshots"
+            className="hidden h-8 items-center gap-1.5 rounded-lg border border-[#262A38] bg-[#151822] px-2.5 text-xs font-medium text-[#CBD2E1] transition-colors hover:border-[#343A4E] hover:bg-[#1B1F2C] sm:inline-flex"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">History</span>
+            {versionSnapshots.length > 0 && (
+              <span className="rounded bg-indigo-500/20 px-1 text-[10px] text-indigo-300">
+                {versionSnapshots.length}
+              </span>
+            )}
+          </button>
+          {historyOpen && (
+            <div className="absolute top-10 right-0 z-50 w-64 rounded-xl border border-[#272C3D] bg-[#131620] p-2.5 shadow-2xl">
+              <div className="mb-1.5 text-[11px] font-semibold text-[#E2E6F0]">
+                Version History
+              </div>
+              {versionSnapshots.length === 0 ? (
+                <p className="text-[11px] text-[#7D859A]">
+                  No merge snapshots yet.
+                </p>
+              ) : (
+                <ul className="max-h-48 space-y-1.5 overflow-y-auto">
+                  {versionSnapshots.map((snap) => (
+                    <li
+                      key={snap.id}
+                      className="rounded-lg border border-[#212533] bg-[#0D1017] px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="font-medium text-indigo-200">
+                        {snap.label}
+                      </div>
+                      <div className="text-[10px] text-[#7D859A]">
+                        {new Date(snap.createdAt).toLocaleTimeString()}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="hidden xl:block">
           <AvatarStack collaborators={project.collaborators} maxVisible={3} />
