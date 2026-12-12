@@ -7,7 +7,7 @@ Use the repository root for both the Vercel frontend and the Render API.
 | Platform | Setting | Value |
 | --- | --- | --- |
 | Vercel | Framework preset | Vite |
-| Vercel | Build command | `npm run build` |
+| Vercel | Build command | Uses `vercel.json` |
 | Vercel | Output directory | `dist` |
 | Vercel | `VITE_API_BASE_URL` | `https://devstudio-api-o7xj.onrender.com/api` |
 | Vercel | `VITE_USE_MOCK_API` | `false` |
@@ -15,7 +15,9 @@ Use the repository root for both the Vercel frontend and the Render API.
 | Render API | `APP_URL` | `https://devstudio-dusky.vercel.app` |
 | Render sync | `SYNC_ALLOWED_ORIGINS` | `https://devstudio-dusky.vercel.app` |
 
-Check that the Render service returns `{"ok":true}` at `/api/health`. Redeploy Vercel after changing `VITE_*` variables because Vite reads them at build time. Then open `/login` directly and test creating an account and refreshing the workspace.
+The Vercel build command in `vercel.json` sets the public `VITE_*` values above. Update that file and redeploy Vercel if the Render URLs change. Local builds continue to read their own environment.
+
+Check that the Render service returns `{"ok":true}` at `/api/health`. Then open `/login` directly and test creating an account and refreshing the workspace.
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
